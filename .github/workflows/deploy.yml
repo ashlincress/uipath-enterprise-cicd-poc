@@ -1,0 +1,127 @@
+name: Enterprise UiPath CI/CD Pipeline
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-analyze:
+    runs-on: windows-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install UiPath CLI
+        shell: pwsh
+        run: |
+          dotnet tool install --global UiPath.CLI.Windows
+          Add-Content -Path $env:GITHUB_PATH -Value "$env:USERPROFILE\.dotnet\tools"
+
+      - name: Analyze project
+        shell: pwsh
+        run: uipcli package analyze project.json --resultPath "$env:GITHUB_WORKSPACE\analysis.json"
+
+      - name: Pack project
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "$env:GITHUB_WORKSPACE\packages" | Out-Null
+          uipcli package pack project.json --output "$env:GITHUB_WORKSPACE\packages" --version "1.0.${{ github.run_number }}"
+
+      - name: Upload UiPath package
+        uses: actions/upload-artifact@v4
+        with:
+          name: uipath-package
+          path: packages/*.nupkg
+
+  deploy-dev:
+    needs: build-and-analyze
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    environment: Dev
+    runs-on: windows-latest
+    env:
+      UIPATH_URL: https://cloud.uipath.com/
+    steps:
+      - name: Download UiPath package
+        uses: actions/download-artifact@v4
+        with:
+          name: uipath-package
+          path: packages
+
+      - name: Install UiPath CLI
+        shell: pwsh
+        run: |
+          dotnet tool install --global UiPath.CLI.Windows
+          Add-Content -Path $env:GITHUB_PATH -Value "$env:USERPROFILE\.dotnet\tools"
+
+      - name: Verify package
+        shell: pwsh
+        run: |
+          $packages = @(Get-ChildItem -Path packages -Filter '*.nupkg' -File)
+          if ($packages.Count -ne 1) {
+            throw "Expected exactly one .nupkg file; found $($packages.Count)."
+          }
+          "UIPATH_PACKAGE_PATH=$($packages[0].FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Deploy to Dev
+        shell: pwsh
+        env:
+          UIPATH_CLIENT_ID: ${{ secrets.UIPATH_CLIENT_ID }}
+          UIPATH_CLIENT_SECRET: ${{ secrets.UIPATH_CLIENT_SECRET }}
+          UIPATH_ORG: ${{ vars.UIPATH_ORG }}
+          UIPATH_TENANT: ${{ vars.UIPATH_TENANT }}
+          UIPATH_FOLDER: ${{ vars.UIPATH_FOLDER }}
+        run: >-
+          uipcli package deploy "$env:UIPATH_PACKAGE_PATH" "$env:UIPATH_URL"
+          "$env:UIPATH_TENANT" --accountForApp "$env:UIPATH_ORG"
+          --organizationUnit "$env:UIPATH_FOLDER" --applicationId "$env:UIPATH_CLIENT_ID"
+          --applicationSecret "$env:UIPATH_CLIENT_SECRET"
+          --applicationScope "OR.BackgroundTasks OR.Execution OR.Folders OR.Settings.Read"
+
+  deploy-prod:
+    needs: deploy-dev
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    environment: Prod
+    runs-on: windows-latest
+    env:
+      UIPATH_URL: https://cloud.uipath.com/
+    steps:
+      - name: Download UiPath package
+        uses: actions/download-artifact@v4
+        with:
+          name: uipath-package
+          path: packages
+
+      - name: Install UiPath CLI
+        shell: pwsh
+        run: |
+          dotnet tool install --global UiPath.CLI.Windows
+          Add-Content -Path $env:GITHUB_PATH -Value "$env:USERPROFILE\.dotnet\tools"
+
+      - name: Verify package
+        shell: pwsh
+        run: |
+          $packages = @(Get-ChildItem -Path packages -Filter '*.nupkg' -File)
+          if ($packages.Count -ne 1) {
+            throw "Expected exactly one .nupkg file; found $($packages.Count)."
+          }
+          "UIPATH_PACKAGE_PATH=$($packages[0].FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Deploy to Prod
+        shell: pwsh
+        env:
+          UIPATH_CLIENT_ID: ${{ secrets.UIPATH_CLIENT_ID }}
+          UIPATH_CLIENT_SECRET: ${{ secrets.UIPATH_CLIENT_SECRET }}
+          UIPATH_ORG: ${{ vars.UIPATH_ORG }}
+          UIPATH_TENANT: ${{ vars.UIPATH_TENANT }}
+          UIPATH_FOLDER: ${{ vars.UIPATH_FOLDER }}
+        run: >-
+          uipcli package deploy "$env:UIPATH_PACKAGE_PATH" "$env:UIPATH_URL"
+          "$env:UIPATH_TENANT" --accountForApp "$env:UIPATH_ORG"
+          --organizationUnit "$env:UIPATH_FOLDER" --applicationId "$env:UIPATH_CLIENT_ID"
+          --applicationSecret "$env:UIPATH_CLIENT_SECRET"
+          --applicationScope "OR.BackgroundTasks OR.Execution OR.Folders OR.Settings.Read"
